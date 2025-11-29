@@ -1,0 +1,127 @@
+# Certificate files - NEVER commit these!
+certs/
+*.pem
+*.csr
+*.key
+*.srl
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.truststore
+
+# Kubernetes config files that might contain secrets
+kubeconfig*
+*kubeconfig*
+.kube/
+kubectl-*
+
+# Istio configuration backups
+istio-backup/
+istio-*.yaml.bak
+
+# Task/Make temporary files
+.task/
+*.tmp
+*.temp
+
+# Log files
+*.log
+logs/
+*.out
+
+# Backup files
+*_backup_*
+*.backup
+*.bak
+*~
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.vim/
+*.sublime-*
+
+# Docker related
+.docker/
+docker-compose.override.yml
+
+# Kind related temporary files
+kind-*-config.yaml.tmp
+
+# Helm temporary files
+*.tgz
+charts/
+Chart.lock
+
+# Terraform (if used for infrastructure)
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+*.tfvars
+!*.tfvars.example
+
+# Environment files
+.env
+.env.local
+.env.*.local
+*.env
+
+# Build artifacts
+dist/
+build/
+bin/
+target/
+
+# Cache directories
+.cache/
+node_modules/
+.npm/
+
+# Coverage reports
+coverage/
+*.coverage
+.nyc_output/
+
+# Test output
+test-results/
+junit.xml
+
+# Documentation build
+docs/_build/
+site/
+
+# Local development
+local/
+dev/
+scratch/
+playground/
+
+# IDE and editor directories
+.vscode/settings.json
+.vscode/launch.json
+.vscode/tasks.json
+.idea/
+
+# Git related
+*.orig
+*.rej
+
+# Misc
+*.pid
+*.seed
+*.pid.lock

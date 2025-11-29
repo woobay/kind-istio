@@ -1,0 +1,101 @@
+version: '3'
+
+includes:
+  clusters: ./.taskfiles/clusters.yml
+  istio: ./.taskfiles/istio.yml
+  certs: ./.taskfiles/certs.yml
+  cleanup: ./.taskfiles/cleanup.yml
+
+vars:
+  CLUSTER1_NAME: cluster1
+  CLUSTER2_NAME: cluster2
+  CLUSTER1_CONTEXT: kind-cluster1
+  CLUSTER2_CONTEXT: kind-cluster2
+  ISTIO_VERSION: 1.20.1
+  METALLB_VERSION: v0.13.12
+
+tasks:
+  default:
+    desc: Show available tasks
+    cmds:
+      - task --list
+
+  up:
+    desc: Create complete multi-cluster Istio setup
+    cmds:
+      - echo "🚀 Starting multi-cluster Istio setup..."
+      - task: clusters:create-all
+      - task: certs:generate-all
+      - task: istio:install-all
+      - task: istio:setup-mesh
+      - echo "✅ Multi-cluster Istio setup complete!"
+      - task: status
+
+  down:
+    desc: Destroy all clusters and cleanup
+    cmds:
+      - echo "🧹 Cleaning up multi-cluster setup..."
+      - task: cleanup:all
+      - echo "✅ Cleanup complete!"
+
+  status:
+    desc: Check status of all clusters and components
+    cmds:
+      - echo "📊 Checking cluster status..."
+      - task: clusters:status
+      - task: istio:status
+
+  restart:
+    desc: Restart the entire setup (down then up)
+    cmds:
+      - task: down
+      - sleep 5
+      - task: up
+
+  install-prereqs:
+    desc: Install prerequisites (kind, kubectl, istioctl, helm)
+    cmds:
+      - echo "📦 Installing prerequisites..."
+      - |
+        # Check if Homebrew is available
+        if command -v brew >/dev/null 2>&1; then
+          echo "Installing via Homebrew..."
+          brew install kind kubectl helm
+          
+          # Install istioctl
+          if ! command -v istioctl >/dev/null 2>&1; then
+            curl -L https://istio.io/downloadIstio | ISTIO_VERSION={{.ISTIO_VERSION}} sh -
+            sudo mv istio-{{.ISTIO_VERSION}}/bin/istioctl /usr/local/bin/
+            rm -rf istio-{{.ISTIO_VERSION}}
+          fi
+        else
+          echo "❌ Homebrew not found. Please install prerequisites manually:"
+          echo "  - kind: https://kind.sigs.k8s.io/docs/user/quick-start/"
+          echo "  - kubectl: https://kubernetes.io/docs/tasks/tools/"
+          echo "  - helm: https://helm.sh/docs/intro/install/"
+          echo "  - istioctl: https://istio.io/latest/docs/setup/getting-started/"
+          exit 1
+        fi
+      - echo "✅ Prerequisites installed!"
+
+  check-prereqs:
+    desc: Check if all prerequisites are installed
+    cmds:
+      - echo "🔍 Checking prerequisites..."
+      - |
+        missing=()
+        for cmd in kind kubectl helm istioctl docker; do
+          if ! command -v $cmd >/dev/null 2>&1; then
+            missing+=($cmd)
+          else
+            echo "✅ $cmd is installed"
+          fi
+        done
+        
+        if [ ${#missing[@]} -ne 0 ]; then
+          echo "❌ Missing prerequisites: ${missing[*]}"
+          echo "Run 'task install-prereqs' to install them"
+          exit 1
+        else
+          echo "✅ All prerequisites are installed!"
+        fi

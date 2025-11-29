@@ -1,0 +1,14 @@
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: edscontroller-istio-system
+  namespace: istio-system
+spec:
+  host: istiod.istio-system.svc.cluster.local
+  trafficPolicy:
+    portLevelSettings:
+    - port:
+        number: 15010
+      connectionPool:
+        http:
+          h2UpgradePolicy: UPGRADE

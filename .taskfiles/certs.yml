@@ -1,0 +1,242 @@
+version: '3'
+
+vars:
+  CLUSTER1_NAME: cluster1
+  CLUSTER2_NAME: cluster2
+  CLUSTER1_CONTEXT: kind-cluster1
+  CLUSTER2_CONTEXT: kind-cluster2
+  CERT_DIR: ./certs
+  ROOT_CA_NAME: root-ca
+  INTERMEDIATE_CA_NAME: intermediate-ca
+
+tasks:
+  generate-all:
+    desc: Generate all certificates for multi-cluster setup
+    cmds:
+      - echo "🔐 Generating certificates for multi-cluster setup..."
+      - task: setup-cert-dir
+      - task: generate-root-ca
+      - task: generate-intermediate-certs
+      - task: install-certs-all
+      - echo "✅ All certificates generated and installed!"
+
+  setup-cert-dir:
+    desc: Setup certificate directory structure
+    cmds:
+      - mkdir -p {{.CERT_DIR}}/root-ca
+      - mkdir -p {{.CERT_DIR}}/{{.CLUSTER1_NAME}}
+      - mkdir -p {{.CERT_DIR}}/{{.CLUSTER2_NAME}}
+
+  generate-root-ca:
+    desc: Generate root CA certificate
+    cmds:
+      - echo "🔐 Generating root CA certificate..."
+      - |
+        # Generate root CA private key
+        openssl genrsa -out {{.CERT_DIR}}/root-ca/root-key.pem 4096
+        
+        # Generate root CA certificate
+        openssl req -new -key {{.CERT_DIR}}/root-ca/root-key.pem \
+          -out {{.CERT_DIR}}/root-ca/root-cert.csr \
+          -subj "/C=US/ST=CA/L=San Francisco/O=Istio/OU=Multi-cluster/CN=Root CA"
+        
+        openssl x509 -req -days 3650 -in {{.CERT_DIR}}/root-ca/root-cert.csr \
+          -signkey {{.CERT_DIR}}/root-ca/root-key.pem \
+          -out {{.CERT_DIR}}/root-ca/root-cert.pem
+        
+        # Create certificate chain (just root for now)
+        cp {{.CERT_DIR}}/root-ca/root-cert.pem {{.CERT_DIR}}/root-ca/cert-chain.pem
+      - echo "✅ Root CA generated!"
+
+  generate-intermediate-certs:
+    desc: Generate intermediate certificates for both clusters
+    cmds:
+      - echo "🔐 Generating intermediate certificates..."
+      - task: generate-intermediate-cert-cluster1
+      - task: generate-intermediate-cert-cluster2
+      - echo "✅ Intermediate certificates generated!"
+
+  generate-intermediate-cert-cluster1:
+    desc: Generate intermediate certificate for cluster1
+    cmds:
+      - |
+        # Generate intermediate CA private key for cluster1
+        openssl genrsa -out {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-key.pem 4096
+        
+        # Generate intermediate CA certificate signing request
+        openssl req -new -key {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-key.pem \
+          -out {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.csr \
+          -subj "/C=US/ST=CA/L=San Francisco/O=Istio/OU={{.CLUSTER1_NAME}}/CN=Intermediate CA {{.CLUSTER1_NAME}}"
+        
+        # Sign the intermediate certificate with root CA (simplified for LibreSSL)
+        openssl x509 -req -days 1825 -in {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.csr \
+          -CA {{.CERT_DIR}}/root-ca/root-cert.pem \
+          -CAkey {{.CERT_DIR}}/root-ca/root-key.pem \
+          -CAcreateserial \
+          -out {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.pem
+        
+        # Create certificate chain (intermediate + root)
+        cat {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.pem {{.CERT_DIR}}/root-ca/root-cert.pem > {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/cert-chain.pem
+        
+        # Copy root certificate for cluster1
+        cp {{.CERT_DIR}}/root-ca/root-cert.pem {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/root-cert.pem
+
+  generate-intermediate-cert-cluster2:
+    desc: Generate intermediate certificate for cluster2
+    cmds:
+      - |
+        # Generate intermediate CA private key for cluster2
+        openssl genrsa -out {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-key.pem 4096
+        
+        # Generate intermediate CA certificate signing request
+        openssl req -new -key {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-key.pem \
+          -out {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.csr \
+          -subj "/C=US/ST=CA/L=San Francisco/O=Istio/OU={{.CLUSTER2_NAME}}/CN=Intermediate CA {{.CLUSTER2_NAME}}"
+        
+        # Sign the intermediate certificate with root CA (simplified for LibreSSL)
+        openssl x509 -req -days 1825 -in {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.csr \
+          -CA {{.CERT_DIR}}/root-ca/root-cert.pem \
+          -CAkey {{.CERT_DIR}}/root-ca/root-key.pem \
+          -CAcreateserial \
+          -out {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.pem
+        
+        # Create certificate chain (intermediate + root)
+        cat {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.pem {{.CERT_DIR}}/root-ca/root-cert.pem > {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/cert-chain.pem
+        
+        # Copy root certificate for cluster2
+        cp {{.CERT_DIR}}/root-ca/root-cert.pem {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/root-cert.pem
+
+  install-certs-all:
+    desc: Install certificates in both clusters
+    cmds:
+      - echo "📦 Installing certificates in both clusters..."
+      - task: install-certs-cluster1
+      - task: install-certs-cluster2
+      - echo "✅ Certificates installed in both clusters!"
+
+  install-certs-cluster1:
+    desc: Install certificates in cluster1
+    cmds:
+      - echo "📦 Installing certificates in {{.CLUSTER1_NAME}}..."
+      - kubectl --context={{.CLUSTER1_CONTEXT}} create namespace istio-system || true
+      - |
+        kubectl --context={{.CLUSTER1_CONTEXT}} create secret generic cacerts -n istio-system \
+          --from-file={{.CERT_DIR}}/{{.CLUSTER1_NAME}}/root-cert.pem \
+          --from-file={{.CERT_DIR}}/{{.CLUSTER1_NAME}}/cert-chain.pem \
+          --from-file={{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.pem \
+          --from-file={{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-key.pem \
+          --dry-run=client -o yaml | kubectl --context={{.CLUSTER1_CONTEXT}} apply -f -
+
+  install-certs-cluster2:
+    desc: Install certificates in cluster2
+    cmds:
+      - echo "📦 Installing certificates in {{.CLUSTER2_NAME}}..."
+      - kubectl --context={{.CLUSTER2_CONTEXT}} create namespace istio-system || true
+      - |
+        kubectl --context={{.CLUSTER2_CONTEXT}} create secret generic cacerts -n istio-system \
+          --from-file={{.CERT_DIR}}/{{.CLUSTER2_NAME}}/root-cert.pem \
+          --from-file={{.CERT_DIR}}/{{.CLUSTER2_NAME}}/cert-chain.pem \
+          --from-file={{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.pem \
+          --from-file={{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-key.pem \
+          --dry-run=client -o yaml | kubectl --context={{.CLUSTER2_CONTEXT}} apply -f -
+
+  verify-certs:
+    desc: Verify certificates are properly installed
+    cmds:
+      - echo "🔍 Verifying certificate installation..."
+      - |
+        echo "Checking certificate secrets in {{.CLUSTER1_NAME}}:"
+        kubectl --context={{.CLUSTER1_CONTEXT}} get secret cacerts -n istio-system -o yaml | grep -E "ca-cert.pem|ca-key.pem|cert-chain.pem|root-cert.pem" | wc -l
+      - |
+        echo "Checking certificate secrets in {{.CLUSTER2_NAME}}:"
+        kubectl --context={{.CLUSTER2_CONTEXT}} get secret cacerts -n istio-system -o yaml | grep -E "ca-cert.pem|ca-key.pem|cert-chain.pem|root-cert.pem" | wc -l
+      - |
+        echo "Verifying certificate chain for {{.CLUSTER1_NAME}}:"
+        openssl verify -CAfile {{.CERT_DIR}}/root-ca/root-cert.pem {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.pem
+      - |
+        echo "Verifying certificate chain for {{.CLUSTER2_NAME}}:"
+        openssl verify -CAfile {{.CERT_DIR}}/root-ca/root-cert.pem {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.pem
+
+  rotate-certs:
+    desc: Rotate certificates (regenerate and reinstall)
+    cmds:
+      - echo "🔄 Rotating certificates..."
+      - task: backup-certs
+      - task: generate-all
+      - echo "✅ Certificates rotated!"
+
+  backup-certs:
+    desc: Backup existing certificates
+    cmds:
+      - |
+        if [ -d "{{.CERT_DIR}}" ]; then
+          BACKUP_DIR="{{.CERT_DIR}}_backup_$(date +%Y%m%d_%H%M%S)"
+          echo "🗂️  Backing up existing certificates to $BACKUP_DIR"
+          cp -r {{.CERT_DIR}} "$BACKUP_DIR"
+        fi
+
+  clean-certs:
+    desc: Remove all generated certificates
+    cmds:
+      - echo "🧹 Cleaning up certificates..."
+      - rm -rf {{.CERT_DIR}}
+      - kubectl --context={{.CLUSTER1_CONTEXT}} delete secret cacerts -n istio-system || true
+      - kubectl --context={{.CLUSTER2_CONTEXT}} delete secret cacerts -n istio-system || true
+      - echo "✅ Certificates cleaned up!"
+
+  show-cert-info:
+    desc: Show certificate information
+    cmds:
+      - echo "📋 Certificate Information:"
+      - echo "=========================="
+      - |
+        if [ -f "{{.CERT_DIR}}/root-ca/root-cert.pem" ]; then
+          echo "Root CA Certificate:"
+          openssl x509 -in {{.CERT_DIR}}/root-ca/root-cert.pem -text -noout | grep -E "Subject:|Not Before|Not After|Serial Number"
+          echo ""
+        fi
+      - |
+        if [ -f "{{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.pem" ]; then
+          echo "{{.CLUSTER1_NAME}} Intermediate Certificate:"
+          openssl x509 -in {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.pem -text -noout | grep -E "Subject:|Not Before|Not After|Serial Number"
+          echo ""
+        fi
+      - |
+        if [ -f "{{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.pem" ]; then
+          echo "{{.CLUSTER2_NAME}} Intermediate Certificate:"
+          openssl x509 -in {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.pem -text -noout | grep -E "Subject:|Not Before|Not After|Serial Number"
+        fi
+
+  check-cert-expiry:
+    desc: Check certificate expiration dates
+    cmds:
+      - echo "📅 Certificate Expiry Check:"
+      - echo "============================"
+      - |
+        for cert in {{.CERT_DIR}}/root-ca/root-cert.pem {{.CERT_DIR}}/{{.CLUSTER1_NAME}}/ca-cert.pem {{.CERT_DIR}}/{{.CLUSTER2_NAME}}/ca-cert.pem; do
+          if [ -f "$cert" ]; then
+            echo "Certificate: $cert"
+            openssl x509 -in "$cert" -noout -dates
+            echo ""
+          fi
+        done
+
+  status:
+    desc: Show certificate status
+    cmds:
+      - echo "📊 Certificate Status:"
+      - echo "====================="
+      - |
+        echo "Certificate files:"
+        if [ -d "{{.CERT_DIR}}" ]; then
+          find {{.CERT_DIR}} -name "*.pem" -type f | sort
+        else
+          echo "No certificate directory found"
+        fi
+      - echo ""
+      - |
+        echo "Kubernetes secrets:"
+        echo "{{.CLUSTER1_NAME}}:"
+        kubectl --context={{.CLUSTER1_CONTEXT}} get secret cacerts -n istio-system 2>/dev/null || echo "  No cacerts secret found"
+        echo "{{.CLUSTER2_NAME}}:"
+        kubectl --context={{.CLUSTER2_CONTEXT}} get secret cacerts -n istio-system 2>/dev/null || echo "  No cacerts secret found"

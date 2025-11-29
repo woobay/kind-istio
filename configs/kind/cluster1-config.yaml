@@ -1,0 +1,68 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: cluster1
+networking:
+  # Set the pod subnet to avoid conflicts
+  podSubnet: "10.240.0.0/16"
+  serviceSubnet: "10.0.0.0/16"
+  # Disable default CNI, we'll use the cluster's default
+  disableDefaultCNI: false
+  # Configure API server endpoint
+  apiServerAddress: "127.0.0.1"
+  apiServerPort: 6443
+
+nodes:
+- role: control-plane
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "topology.istio.io/network=network1"
+  - |
+    kind: ClusterConfiguration
+    metadata:
+      name: config
+    apiServer:
+      extraArgs:
+        "service-account-issuer": "kubernetes.default.svc.cluster.local"
+        "service-account-signing-key-file": "/etc/kubernetes/pki/sa.key"
+    controllerManager:
+      extraArgs:
+        "service-account-private-key-file": "/etc/kubernetes/pki/sa.key"
+  extraPortMappings:
+  # Expose port 80 for Istio Ingress Gateway
+  - containerPort: 80
+    hostPort: 8080
+    protocol: TCP
+  # Expose port 443 for Istio Ingress Gateway HTTPS
+  - containerPort: 443
+    hostPort: 8443
+    protocol: TCP
+  # Expose port for east-west gateway
+  - containerPort: 15021
+    hostPort: 15021
+    protocol: TCP
+  # Expose port for cross-cluster communication
+  - containerPort: 15012
+    hostPort: 15012
+    protocol: TCP
+  - containerPort: 15017
+    hostPort: 15017
+    protocol: TCP
+
+- role: worker
+  kubeadmConfigPatches:
+  - |
+    kind: JoinConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "topology.istio.io/network=network1"
+
+- role: worker
+  kubeadmConfigPatches:
+  - |
+    kind: JoinConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "topology.istio.io/network=network1"

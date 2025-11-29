@@ -1,0 +1,438 @@
+version: '3'
+
+vars:
+  CLUSTER1_NAME: cluster1
+  CLUSTER2_NAME: cluster2
+  CLUSTER1_CONTEXT: kind-cluster1
+  CLUSTER2_CONTEXT: kind-cluster2
+  ISTIO_VERSION: 1.20.1
+  CLUSTER1_NETWORK: network1
+  CLUSTER2_NETWORK: network2
+
+tasks:
+  install-all:
+    desc: Install Istio on both clusters
+    cmds:
+      - echo "🔧 Installing Istio on both clusters..."
+      - task: install-cluster1
+      - task: install-cluster2
+      - echo "✅ Istio installed on both clusters!"
+
+  install-cluster1:
+    desc: Install Istio on cluster1
+    cmds:
+      - echo "🔧 Installing Istio on {{.CLUSTER1_NAME}}..."
+      - |
+        istioctl install --context={{.CLUSTER1_CONTEXT}} --set values.pilot.env.EXTERNAL_ISTIOD=true \
+          --set values.global.meshID=mesh1 \
+          --set values.global.multiCluster.clusterName={{.CLUSTER1_NAME}} \
+          --set values.global.network={{.CLUSTER1_NETWORK}} \
+          --set values.istiodRemote.enabled=false \
+          --set values.pilot.env.CROSS_NETWORK_LABELS=topology.istio.io/network \
+          --yes
+      - kubectl --context={{.CLUSTER1_CONTEXT}} create namespace istio-system || true
+      - kubectl --context={{.CLUSTER1_CONTEXT}} label namespace istio-system topology.istio.io/network={{.CLUSTER1_NETWORK}} || true
+      - task: create-eastwest-gateway-cluster1
+      - task: expose-istiod-cluster1
+      - echo "✅ Istio installed on {{.CLUSTER1_NAME}}!"
+
+  install-cluster2:
+    desc: Install Istio on cluster2
+    cmds:
+      - echo "🔧 Installing Istio on {{.CLUSTER2_NAME}}..."
+      - |
+        istioctl install --context={{.CLUSTER2_CONTEXT}} --set values.pilot.env.EXTERNAL_ISTIOD=true \
+          --set values.global.meshID=mesh1 \
+          --set values.global.multiCluster.clusterName={{.CLUSTER2_NAME}} \
+          --set values.global.network={{.CLUSTER2_NETWORK}} \
+          --set values.istiodRemote.enabled=false \
+          --set values.pilot.env.CROSS_NETWORK_LABELS=topology.istio.io/network \
+          --yes
+      - kubectl --context={{.CLUSTER2_CONTEXT}} create namespace istio-system || true
+      - kubectl --context={{.CLUSTER2_CONTEXT}} label namespace istio-system topology.istio.io/network={{.CLUSTER2_NETWORK}} || true
+      - task: create-eastwest-gateway-cluster2
+      - task: expose-istiod-cluster2
+      - echo "✅ Istio installed on {{.CLUSTER2_NAME}}!"
+
+  create-eastwest-gateway-cluster1:
+    desc: Create east-west gateway for cluster1
+    cmds:
+      - |
+        kubectl --context={{.CLUSTER1_CONTEXT}} apply -f - <<EOF
+        apiVersion: install.istio.io/v1alpha1
+        kind: IstioOperator
+        metadata:
+          name: eastwest
+          namespace: istio-system
+        spec:
+          revision: ""
+          components:
+            ingressGateways:
+              - name: istio-eastwestgateway
+                label:
+                  istio: eastwestgateway
+                  app: istio-eastwestgateway
+                enabled: true
+                k8s:
+                  service:
+                    type: LoadBalancer
+                    ports:
+                      - port: 15021
+                        targetPort: 15021
+                        name: status-port
+                      - port: 15012
+                        targetPort: 15012
+                        name: tls
+                      - port: 15017
+                        targetPort: 15017
+                        name: tls-istiod
+        EOF
+      - kubectl --context={{.CLUSTER1_CONTEXT}} apply -n istio-system -f configs/istio/multi-cluster/cross-network-gw.yaml
+
+  create-eastwest-gateway-cluster2:
+    desc: Create east-west gateway for cluster2
+    cmds:
+      - |
+        kubectl --context={{.CLUSTER2_CONTEXT}} apply -f - <<EOF
+        apiVersion: install.istio.io/v1alpha1
+        kind: IstioOperator
+        metadata:
+          name: eastwest
+          namespace: istio-system
+        spec:
+          revision: ""
+          components:
+            ingressGateways:
+              - name: istio-eastwestgateway
+                label:
+                  istio: eastwestgateway
+                  app: istio-eastwestgateway
+                enabled: true
+                k8s:
+                  service:
+                    type: LoadBalancer
+                    ports:
+                      - port: 15021
+                        targetPort: 15021
+                        name: status-port
+                      - port: 15012
+                        targetPort: 15012
+                        name: tls
+                      - port: 15017
+                        targetPort: 15017
+                        name: tls-istiod
+        EOF
+      - kubectl --context={{.CLUSTER2_CONTEXT}} apply -n istio-system -f configs/istio/multi-cluster/cross-network-gw.yaml
+
+  expose-istiod-cluster1:
+    desc: Expose istiod for cross-cluster access on cluster1
+    cmds:
+      - |
+        kubectl --context={{.CLUSTER1_CONTEXT}} apply -n istio-system -f - <<EOF
+        apiVersion: networking.istio.io/v1beta1
+        kind: Gateway
+        metadata:
+          name: istiod-gateway
+        spec:
+          selector:
+            istio: eastwestgateway
+          servers:
+            - port:
+                number: 15012
+                name: tls-istiod
+                protocol: TLS
+              tls:
+                mode: PASSTHROUGH
+              hosts:
+                - "*"
+        ---
+        apiVersion: networking.istio.io/v1beta1
+        kind: VirtualService
+        metadata:
+          name: istiod-vs
+        spec:
+          hosts:
+          - "*"
+          gateways:
+          - istiod-gateway
+          tls:
+          - match:
+            - port: 15012
+              sniHosts:
+              - "*"
+            route:
+            - destination:
+                host: istiod.istio-system.svc.cluster.local
+                port:
+                  number: 15012
+        EOF
+
+  expose-istiod-cluster2:
+    desc: Expose istiod for cross-cluster access on cluster2
+    cmds:
+      - |
+        kubectl --context={{.CLUSTER2_CONTEXT}} apply -n istio-system -f - <<EOF
+        apiVersion: networking.istio.io/v1beta1
+        kind: Gateway
+        metadata:
+          name: istiod-gateway
+        spec:
+          selector:
+            istio: eastwestgateway
+          servers:
+            - port:
+                number: 15012
+                name: tls-istiod
+                protocol: TLS
+              tls:
+                mode: PASSTHROUGH
+              hosts:
+                - "*"
+        ---
+        apiVersion: networking.istio.io/v1beta1
+        kind: VirtualService
+        metadata:
+          name: istiod-vs
+        spec:
+          hosts:
+          - "*"
+          gateways:
+          - istiod-gateway
+          tls:
+          - match:
+            - port: 15012
+              sniHosts:
+              - "*"
+            route:
+            - destination:
+                host: istiod.istio-system.svc.cluster.local
+                port:
+                  number: 15012
+        EOF
+
+  setup-mesh:
+    desc: Setup multi-cluster mesh between clusters
+    cmds:
+      - echo "🔗 Setting up multi-cluster mesh..."
+      - task: create-secrets
+      - task: enable-endpoint-discovery
+      - task: verify-mesh
+      - echo "✅ Multi-cluster mesh setup complete!"
+
+  create-secrets:
+    desc: Create cross-cluster secrets for service discovery
+    cmds:
+      - echo "🔑 Creating cross-cluster secrets..."
+      - |
+        # Create secret for cluster2 in cluster1
+        istioctl create-remote-secret \
+          --context={{.CLUSTER2_CONTEXT}} \
+          --name={{.CLUSTER2_NAME}} | \
+          kubectl apply -f - --context={{.CLUSTER1_CONTEXT}}
+      - |
+        # Create secret for cluster1 in cluster2
+        istioctl create-remote-secret \
+          --context={{.CLUSTER1_CONTEXT}} \
+          --name={{.CLUSTER1_NAME}} | \
+          kubectl apply -f - --context={{.CLUSTER2_CONTEXT}}
+
+  enable-endpoint-discovery:
+    desc: Enable cross-cluster endpoint discovery
+    cmds:
+      - echo "🔍 Enabling cross-cluster endpoint discovery..."
+      - kubectl --context={{.CLUSTER1_CONTEXT}} label namespace istio-system topology.istio.io/network={{.CLUSTER1_NETWORK}} --overwrite || true
+      - kubectl --context={{.CLUSTER2_CONTEXT}} label namespace istio-system topology.istio.io/network={{.CLUSTER2_NETWORK}} --overwrite || true
+
+  verify-mesh:
+    desc: Verify multi-cluster mesh setup
+    cmds:
+      - echo "🔍 Verifying multi-cluster mesh..."
+      - |
+        echo "Checking cross-cluster secrets..."
+        kubectl --context={{.CLUSTER1_CONTEXT}} get secrets -n istio-system | grep "istio-remote-secret"
+        kubectl --context={{.CLUSTER2_CONTEXT}} get secrets -n istio-system | grep "istio-remote-secret"
+      - |
+        echo "Checking east-west gateways..."
+        kubectl --context={{.CLUSTER1_CONTEXT}} get svc -n istio-system istio-eastwestgateway
+        kubectl --context={{.CLUSTER2_CONTEXT}} get svc -n istio-system istio-eastwestgateway
+
+  deploy-sample-app:
+    desc: Deploy sample application across both clusters
+    cmds:
+      - echo "🚀 Deploying sample application..."
+      - task: deploy-helloworld
+      - echo "✅ Sample application deployed!"
+
+  deploy-helloworld:
+    desc: Deploy HelloWorld sample app across clusters
+    cmds:
+      - |
+        # Create sample namespace and enable sidecar injection
+        kubectl --context={{.CLUSTER1_CONTEXT}} create namespace sample || true
+        kubectl --context={{.CLUSTER1_CONTEXT}} label namespace sample istio-injection=enabled --overwrite
+        kubectl --context={{.CLUSTER2_CONTEXT}} create namespace sample || true
+        kubectl --context={{.CLUSTER2_CONTEXT}} label namespace sample istio-injection=enabled --overwrite
+      - |
+        # Deploy HelloWorld v1 on cluster1
+        kubectl --context={{.CLUSTER1_CONTEXT}} apply -n sample -f - <<EOF
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: helloworld
+          labels:
+            app: helloworld
+            service: helloworld
+        spec:
+          ports:
+          - port: 5000
+            name: http
+          selector:
+            app: helloworld
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: helloworld-v1
+          labels:
+            app: helloworld
+            version: v1
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: helloworld
+              version: v1
+          template:
+            metadata:
+              labels:
+                app: helloworld
+                version: v1
+            spec:
+              containers:
+              - name: helloworld
+                image: docker.io/istio/examples-helloworld-v1
+                resources:
+                  requests:
+                    cpu: "100m"
+                imagePullPolicy: IfNotPresent
+                ports:
+                - containerPort: 5000
+        EOF
+      - |
+        # Deploy HelloWorld v2 on cluster2
+        kubectl --context={{.CLUSTER2_CONTEXT}} apply -n sample -f - <<EOF
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: helloworld
+          labels:
+            app: helloworld
+            service: helloworld
+        spec:
+          ports:
+          - port: 5000
+            name: http
+          selector:
+            app: helloworld
+        ---
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: helloworld-v2
+          labels:
+            app: helloworld
+            version: v2
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: helloworld
+              version: v2
+          template:
+            metadata:
+              labels:
+                app: helloworld
+                version: v2
+            spec:
+              containers:
+              - name: helloworld
+                image: docker.io/istio/examples-helloworld-v2
+                resources:
+                  requests:
+                    cpu: "100m"
+                imagePullPolicy: IfNotPresent
+                ports:
+                - containerPort: 5000
+        EOF
+      - |
+        # Deploy Sleep client on both clusters
+        for ctx in {{.CLUSTER1_CONTEXT}} {{.CLUSTER2_CONTEXT}}; do
+          kubectl --context=$ctx apply -n sample -f - <<EOF
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: sleep
+        spec:
+          replicas: 1
+          selector:
+            matchLabels:
+              app: sleep
+          template:
+            metadata:
+              labels:
+                app: sleep
+            spec:
+              containers:
+              - name: sleep
+                image: curlimages/curl
+                command: ["/bin/sleep", "3650d"]
+                imagePullPolicy: IfNotPresent
+        EOF
+        done
+
+  test-connectivity:
+    desc: Test cross-cluster connectivity
+    cmds:
+      - echo "🧪 Testing cross-cluster connectivity..."
+      - |
+        echo "Testing from cluster1 to both services..."
+        for i in {1..5}; do
+          kubectl --context={{.CLUSTER1_CONTEXT}} exec -n sample deployment/sleep -- curl -s helloworld.sample:5000/hello
+        done
+      - |
+        echo "Testing from cluster2 to both services..."
+        for i in {1..5}; do
+          kubectl --context={{.CLUSTER2_CONTEXT}} exec -n sample deployment/sleep -- curl -s helloworld.sample:5000/hello
+        done
+
+  status:
+    desc: Check Istio status on both clusters
+    cmds:
+      - echo "📊 Istio Status:"
+      - echo "================="
+      - |
+        echo "{{.CLUSTER1_NAME}} ({{.CLUSTER1_CONTEXT}}):"
+        kubectl --context={{.CLUSTER1_CONTEXT}} get pods -n istio-system
+        echo ""
+      - |
+        echo "{{.CLUSTER2_NAME}} ({{.CLUSTER2_CONTEXT}}):"
+        kubectl --context={{.CLUSTER2_CONTEXT}} get pods -n istio-system
+        echo ""
+      - |
+        echo "East-West Gateway External IPs:"
+        echo "Cluster1:" 
+        kubectl --context={{.CLUSTER1_CONTEXT}} get svc -n istio-system istio-eastwestgateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || echo "Not ready"
+        echo "Cluster2:"
+        kubectl --context={{.CLUSTER2_CONTEXT}} get svc -n istio-system istio-eastwestgateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || echo "Not ready"
+
+  uninstall-all:
+    desc: Uninstall Istio from both clusters
+    cmds:
+      - echo "🗑️  Uninstalling Istio from both clusters..."
+      - istioctl uninstall --purge --context={{.CLUSTER1_CONTEXT}} -y || true
+      - istioctl uninstall --purge --context={{.CLUSTER2_CONTEXT}} -y || true
+      - kubectl --context={{.CLUSTER1_CONTEXT}} delete namespace istio-system || true
+      - kubectl --context={{.CLUSTER2_CONTEXT}} delete namespace istio-system || true
+      - kubectl --context={{.CLUSTER1_CONTEXT}} delete namespace sample || true
+      - kubectl --context={{.CLUSTER2_CONTEXT}} delete namespace sample || true
+      - echo "✅ Istio uninstalled from both clusters!"

@@ -1,0 +1,206 @@
+version: '3'
+
+vars:
+  CLUSTER1_NAME: cluster1
+  CLUSTER2_NAME: cluster2
+  CLUSTER1_CONTEXT: kind-cluster1
+  CLUSTER2_CONTEXT: kind-cluster2
+  CERT_DIR: ./certs
+
+tasks:
+  all:
+    desc: Complete cleanup of all resources
+    cmds:
+      - echo "🧹 Starting complete cleanup..."
+      - task: istio
+      - task: clusters
+      - task: certificates
+      - task: docker-cleanup
+      - echo "✅ Complete cleanup finished!"
+
+  clusters:
+    desc: Delete all Kind clusters
+    cmds:
+      - echo "🗑️  Deleting Kind clusters..."
+      - kind delete cluster --name {{.CLUSTER1_NAME}} || true
+      - kind delete cluster --name {{.CLUSTER2_NAME}} || true
+      - kubectl config delete-context {{.CLUSTER1_CONTEXT}} || true
+      - kubectl config delete-context {{.CLUSTER2_CONTEXT}} || true
+      - echo "✅ Clusters deleted!"
+
+  istio:
+    desc: Uninstall Istio from all clusters
+    cmds:
+      - echo "🗑️  Uninstalling Istio..."
+      - |
+        # Uninstall Istio from clusters if they exist
+        if kind get clusters | grep -q "{{.CLUSTER1_NAME}}"; then
+          istioctl uninstall --purge --context={{.CLUSTER1_CONTEXT}} -y || true
+          kubectl --context={{.CLUSTER1_CONTEXT}} delete namespace istio-system || true
+          kubectl --context={{.CLUSTER1_CONTEXT}} delete namespace sample || true
+        fi
+      - |
+        if kind get clusters | grep -q "{{.CLUSTER2_NAME}}"; then
+          istioctl uninstall --purge --context={{.CLUSTER2_CONTEXT}} -y || true
+          kubectl --context={{.CLUSTER2_CONTEXT}} delete namespace istio-system || true
+          kubectl --context={{.CLUSTER2_CONTEXT}} delete namespace sample || true
+        fi
+      - echo "✅ Istio uninstalled!"
+
+  certificates:
+    desc: Remove all generated certificates
+    cmds:
+      - echo "🗑️  Cleaning up certificates..."
+      - |
+        if [ -d "{{.CERT_DIR}}" ]; then
+          echo "Removing certificate directory..."
+          rm -rf {{.CERT_DIR}}
+        fi
+      - |
+        # Remove certificate secrets from clusters if they exist
+        if kind get clusters | grep -q "{{.CLUSTER1_NAME}}"; then
+          kubectl --context={{.CLUSTER1_CONTEXT}} delete secret cacerts -n istio-system || true
+        fi
+      - |
+        if kind get clusters | grep -q "{{.CLUSTER2_NAME}}"; then
+          kubectl --context={{.CLUSTER2_CONTEXT}} delete secret cacerts -n istio-system || true
+        fi
+      - echo "✅ Certificates cleaned up!"
+
+  docker-cleanup:
+    desc: Clean up Docker resources created by Kind
+    cmds:
+      - echo "🐳 Cleaning up Docker resources..."
+      - |
+        # Remove any remaining Kind-related containers
+        docker ps -a --filter "label=io.x-k8s.kind.cluster" --format "table {{.ID}}\t{{.Names}}" || true
+        docker rm -f $(docker ps -a --filter "label=io.x-k8s.kind.cluster" -q) 2>/dev/null || true
+      - |
+        # Clean up Kind networks
+        docker network ls --filter "name=kind" --format "{{.Name}}" | xargs -r docker network rm 2>/dev/null || true
+      - |
+        # Clean up unused Docker resources
+        docker system prune -f || true
+      - echo "✅ Docker cleanup completed!"
+
+  logs:
+    desc: Clean up log files and temporary data
+    cmds:
+      - echo "📝 Cleaning up logs and temporary files..."
+      - |
+        # Remove any log files that might have been created
+        find . -name "*.log" -type f -delete 2>/dev/null || true
+        find . -name "*.tmp" -type f -delete 2>/dev/null || true
+      - echo "✅ Logs cleaned up!"
+
+  backup-cleanup:
+    desc: Remove old certificate backups
+    cmds:
+      - echo "🗂️  Cleaning up old certificate backups..."
+      - |
+        # Remove backups older than 30 days
+        find . -name "certs_backup_*" -type d -mtime +30 -exec rm -rf {} + 2>/dev/null || true
+      - echo "✅ Old backups cleaned up!"
+
+  soft-cleanup:
+    desc: Soft cleanup - remove clusters but keep certificates
+    cmds:
+      - echo "🧽 Performing soft cleanup..."
+      - task: istio
+      - task: clusters
+      - echo "✅ Soft cleanup completed! (Certificates preserved)"
+
+  force-cleanup:
+    desc: Force cleanup - remove everything including stuck resources
+    cmds:
+      - echo "💪 Force cleaning up all resources..."
+      - |
+        # Force kill any Kind processes
+        pkill -f "kind" || true
+        sleep 2
+      - |
+        # Force remove all Kind-related Docker containers
+        docker ps -a --filter "label=io.x-k8s.kind.cluster" -q | xargs -r docker rm -f
+      - |
+        # Force remove all Kind networks
+        docker network ls --filter "name=kind" -q | xargs -r docker network rm
+      - |
+        # Force remove Kind clusters
+        kind delete clusters --all || true
+      - task: certificates
+      - task: docker-cleanup
+      - echo "✅ Force cleanup completed!"
+
+  verify-cleanup:
+    desc: Verify that cleanup was successful
+    cmds:
+      - echo "🔍 Verifying cleanup was successful..."
+      - |
+        echo "Checking for remaining Kind clusters:"
+        KIND_CLUSTERS=$(kind get clusters 2>/dev/null || echo "")
+        if [ -z "$KIND_CLUSTERS" ]; then
+          echo "✅ No Kind clusters found"
+        else
+          echo "❌ Remaining clusters: $KIND_CLUSTERS"
+        fi
+      - |
+        echo "Checking for Kind Docker containers:"
+        KIND_CONTAINERS=$(docker ps -a --filter "label=io.x-k8s.kind.cluster" -q)
+        if [ -z "$KIND_CONTAINERS" ]; then
+          echo "✅ No Kind containers found"
+        else
+          echo "❌ Remaining containers: $KIND_CONTAINERS"
+        fi
+      - |
+        echo "Checking for Kind networks:"
+        KIND_NETWORKS=$(docker network ls --filter "name=kind" -q)
+        if [ -z "$KIND_NETWORKS" ]; then
+          echo "✅ No Kind networks found"
+        else
+          echo "❌ Remaining networks: $KIND_NETWORKS"
+        fi
+      - |
+        echo "Checking for certificate directory:"
+        if [ ! -d "{{.CERT_DIR}}" ]; then
+          echo "✅ Certificate directory removed"
+        else
+          echo "❌ Certificate directory still exists"
+        fi
+      - |
+        echo "Checking kubectl contexts:"
+        CONTEXTS=$(kubectl config get-contexts -o name | grep -E "{{.CLUSTER1_CONTEXT}}|{{.CLUSTER2_CONTEXT}}" || echo "")
+        if [ -z "$CONTEXTS" ]; then
+          echo "✅ No cluster contexts found"
+        else
+          echo "❌ Remaining contexts: $CONTEXTS"
+        fi
+
+  status:
+    desc: Show current resource status before cleanup
+    cmds:
+      - echo "📊 Current Resource Status:"
+      - echo "=========================="
+      - |
+        echo "Kind clusters:"
+        kind get clusters 2>/dev/null || echo "No clusters found"
+      - |
+        echo ""
+        echo "Kind Docker containers:"
+        docker ps -a --filter "label=io.x-k8s.kind.cluster" --format "table {{.Names}}\t{{.Status}}" 2>/dev/null || echo "No containers found"
+      - |
+        echo ""
+        echo "Kind networks:"
+        docker network ls --filter "name=kind" 2>/dev/null || echo "No networks found"
+      - |
+        echo ""
+        echo "Certificate directory:"
+        if [ -d "{{.CERT_DIR}}" ]; then
+          du -sh {{.CERT_DIR}} 2>/dev/null
+          find {{.CERT_DIR}} -type f | wc -l | xargs echo "Files:"
+        else
+          echo "Certificate directory does not exist"
+        fi
+      - |
+        echo ""
+        echo "Kubectl contexts:"
+        kubectl config get-contexts -o name | grep -E "{{.CLUSTER1_CONTEXT}}|{{.CLUSTER2_CONTEXT}}" || echo "No cluster contexts found"
