@@ -5,7 +5,6 @@ vars:
   CLUSTER2_NAME: cluster2
   CLUSTER1_CONTEXT: kind-cluster1
   CLUSTER2_CONTEXT: kind-cluster2
-  METALLB_VERSION: v0.13.12
 
 tasks:
   create-all:
@@ -14,24 +13,23 @@ tasks:
       - echo "🔧 Creating Kind clusters..."
       - task: create-cluster1
       - task: create-cluster2
-      - task: setup-metallb-all
-      - echo "✅ Both clusters created successfully!"
+      - echo "✅ Both clusters ready!"
 
   create-cluster1:
     desc: Create cluster1
     cmds:
       - echo "🔧 Creating {{.CLUSTER1_NAME}}..."
-      - kind create cluster --name {{.CLUSTER1_NAME}} --config configs/kind/cluster1-config.yaml
-      - kubectl config rename-context kind-{{.CLUSTER1_NAME}} {{.CLUSTER1_CONTEXT}}
-      - echo "✅ {{.CLUSTER1_NAME}} created!"
+      - kind create cluster --name {{.CLUSTER1_NAME}} --config configs/kind/cluster1-config.yaml || echo "Cluster already exists, continuing..."
+      - kubectl config rename-context kind-{{.CLUSTER1_NAME}} {{.CLUSTER1_CONTEXT}} || true
+      - echo "✅ {{.CLUSTER1_NAME}} ready!"
 
   create-cluster2:
     desc: Create cluster2
     cmds:
       - echo "🔧 Creating {{.CLUSTER2_NAME}}..."
-      - kind create cluster --name {{.CLUSTER2_NAME}} --config configs/kind/cluster2-config.yaml
-      - kubectl config rename-context kind-{{.CLUSTER2_NAME}} {{.CLUSTER2_CONTEXT}}
-      - echo "✅ {{.CLUSTER2_NAME}} created!"
+      - kind create cluster --name {{.CLUSTER2_NAME}} --config configs/kind/cluster2-config.yaml || echo "Cluster already exists, continuing..."
+      - kubectl config rename-context kind-{{.CLUSTER2_NAME}} {{.CLUSTER2_CONTEXT}} || true
+      - echo "✅ {{.CLUSTER2_NAME}} ready!"
 
   delete-all:
     desc: Delete both Kind clusters
@@ -47,6 +45,7 @@ tasks:
       - echo "🗑️  Deleting {{.CLUSTER1_NAME}}..."
       - kind delete cluster --name {{.CLUSTER1_NAME}} || true
       - kubectl config delete-context {{.CLUSTER1_CONTEXT}} || true
+      - echo "✅ {{.CLUSTER1_NAME}} deleted!"
 
   delete-cluster2:
     desc: Delete cluster2
@@ -54,62 +53,7 @@ tasks:
       - echo "🗑️  Deleting {{.CLUSTER2_NAME}}..."
       - kind delete cluster --name {{.CLUSTER2_NAME}} || true
       - kubectl config delete-context {{.CLUSTER2_CONTEXT}} || true
-
-  setup-metallb-all:
-    desc: Setup MetalLB on both clusters for LoadBalancer support
-    cmds:
-      - echo "🔧 Setting up MetalLB on both clusters..."
-      - task: setup-metallb-cluster1
-      - task: setup-metallb-cluster2
-      - echo "✅ MetalLB setup complete on both clusters!"
-
-  setup-metallb-cluster1:
-    desc: Setup MetalLB on cluster1
-    cmds:
-      - echo "🔧 Setting up MetalLB on {{.CLUSTER1_NAME}}..."
-      - kubectl --context={{.CLUSTER1_CONTEXT}} apply -f https://raw.githubusercontent.com/metallb/metallb/{{.METALLB_VERSION}}/config/manifests/metallb-native.yaml
-      - kubectl --context={{.CLUSTER1_CONTEXT}} wait --namespace metallb-system --for=condition=ready pod --selector=app=metallb --timeout=90s
-      - |
-        kubectl --context={{.CLUSTER1_CONTEXT}} apply -f - <<EOF
-        apiVersion: metallb.io/v1beta1
-        kind: IPAddressPool
-        metadata:
-          name: example
-          namespace: metallb-system
-        spec:
-          addresses:
-          - 172.19.255.200-172.19.255.250
-        ---
-        apiVersion: metallb.io/v1beta1
-        kind: L2Advertisement
-        metadata:
-          name: empty
-          namespace: metallb-system
-        EOF
-
-  setup-metallb-cluster2:
-    desc: Setup MetalLB on cluster2
-    cmds:
-      - echo "🔧 Setting up MetalLB on {{.CLUSTER2_NAME}}..."
-      - kubectl --context={{.CLUSTER2_CONTEXT}} apply -f https://raw.githubusercontent.com/metallb/metallb/{{.METALLB_VERSION}}/config/manifests/metallb-native.yaml
-      - kubectl --context={{.CLUSTER2_CONTEXT}} wait --namespace metallb-system --for=condition=ready pod --selector=app=metallb --timeout=90s
-      - |
-        kubectl --context={{.CLUSTER2_CONTEXT}} apply -f - <<EOF
-        apiVersion: metallb.io/v1beta1
-        kind: IPAddressPool
-        metadata:
-          name: example
-          namespace: metallb-system
-        spec:
-          addresses:
-          - 172.20.255.200-172.20.255.250
-        ---
-        apiVersion: metallb.io/v1beta1
-        kind: L2Advertisement
-        metadata:
-          name: empty
-          namespace: metallb-system
-        EOF
+      - echo "✅ {{.CLUSTER2_NAME}} deleted!"
 
   status:
     desc: Check status of both clusters
@@ -123,7 +67,6 @@ tasks:
         else
           echo "❌ {{.CLUSTER1_NAME}} is not running"
         fi
-      - echo ""
       - |
         if kind get clusters | grep -q "{{.CLUSTER2_NAME}}"; then
           echo "✅ {{.CLUSTER2_NAME}} is running"
@@ -131,31 +74,3 @@ tasks:
         else
           echo "❌ {{.CLUSTER2_NAME}} is not running"
         fi
-
-  get-ips:
-    desc: Get external IPs for both clusters
-    cmds:
-      - echo "🌐 Cluster External IPs:"
-      - echo "========================="
-      - |
-        if kind get clusters | grep -q "{{.CLUSTER1_NAME}}"; then
-          CLUSTER1_IP=$(docker inspect {{.CLUSTER1_NAME}}-control-plane | jq -r '.[0].NetworkSettings.Networks.kind.IPAddress')
-          echo "{{.CLUSTER1_NAME}}: $CLUSTER1_IP"
-        fi
-      - |
-        if kind get clusters | grep -q "{{.CLUSTER2_NAME}}"; then
-          CLUSTER2_IP=$(docker inspect {{.CLUSTER2_NAME}}-control-plane | jq -r '.[0].NetworkSettings.Networks.kind.IPAddress')
-          echo "{{.CLUSTER2_NAME}}: $CLUSTER2_IP"
-        fi
-
-  load-images:
-    desc: Load Docker images into both clusters
-    cmds:
-      - echo "📦 Loading images into clusters..."
-      - |
-        # Load common images needed for Istio
-        for cluster in {{.CLUSTER1_NAME}} {{.CLUSTER2_NAME}}; do
-          echo "Loading images into $cluster..."
-          # Add any specific images you want to preload here
-          # kind load docker-image your-image:tag --name $cluster
-        done
